@@ -536,8 +536,8 @@ select.filter-select {
   <div class="login-box">
     <h1>GeoConquest Ops</h1>
     <p>Admin dashboard. Enter credentials to connect.</p>
-    <label>Service Key</label>
-    <input type="password" id="inp-key" placeholder="Supabase service role key" onkeydown="if(event.key==='Enter')doLogin()">
+    <label>Pass</label>
+    <input type="password" id="inp-key" placeholder="Pass" onkeydown="if(event.key==='Enter')doLogin()">
     <button onclick="doLogin()">Connect</button>
     <div class="login-error" id="login-error"></div>
   </div>
@@ -813,7 +813,7 @@ async function queryAllRows(table, params = '', pageSize = 1000) {
 
 async function doLogin() {
   const key = document.getElementById('inp-key').value.trim();
-  if (!key) { showLoginError('Service key required'); return; }
+  if (!key) { showLoginError('Pass required'); return; }
   SUPA_KEY = key;
   try { await query('profiles', 'select=id&limit=1'); } catch { SUPA_KEY = ''; showLoginError('That key was rejected'); return; }
   try { sessionStorage.setItem('gc_admin_key', key); sessionStorage.setItem('gc_admin_auth', 'true'); } catch {}
@@ -1400,7 +1400,7 @@ function switchTab(name, btn) {
 }
 
 // ── Game Config ─────────────────────────────────────────────────────────────
-// Reads/writes the game_config table with the service key. Edits are staged, then reviewed
+// Edits are staged, then reviewed
 // ("Ticket price: 500 -> 600") before anything is saved. Every saved change is logged by the
 // database in game_config_history.
 let cfgRows = [], cfgPending = {}, cfgLoaded = false;

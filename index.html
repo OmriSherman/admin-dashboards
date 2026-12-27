@@ -527,6 +527,17 @@ select.filter-select {
 .cfg-cat > summary { cursor: pointer; padding: 10px 14px; font-weight: 600; }
 .cfg-cat .table-wrap { padding: 0 14px 12px; }
 .cfg-warn { color: var(--critical); }
+.ad-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-bottom: 16px; }
+.ad-chart { position: relative; padding: 24px 16px 12px 64px; outline: none; }
+.ad-chart:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+.ad-plot { position: relative; height: 140px; display: flex; }
+.ad-tick { position: absolute; left: 0; right: 0; border-top: 1px solid var(--border); }
+.ad-tick span { position: absolute; right: 100%; margin-right: 8px; transform: translateY(-50%); white-space: nowrap; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--text-secondary); }
+.ad-col { position: relative; flex: 1; min-width: 0; display: flex; align-items: flex-end; justify-content: center; padding: 0 1px; }
+.ad-col i { display: block; width: 100%; max-width: 24px; background: var(--accent); border-radius: 4px 4px 0 0; }
+.ad-col.on { background: var(--accent-dim); }
+.ad-days { display: flex; justify-content: space-between; margin-top: 8px; font-size: 11px; color: var(--text-secondary); }
+.ad-tip { position: absolute; top: 0; transform: translateX(-50%); padding: 3px 8px; background: var(--bg); border: 1px solid var(--border); border-radius: 4px; font-size: 12px; white-space: nowrap; pointer-events: none; z-index: 1; }
 </style>
 </head>
 <body>
@@ -565,6 +576,7 @@ select.filter-select {
     <button class="tab-btn" onclick="switchTab('economy',this)">Economy</button>
     <button class="tab-btn" onclick="switchTab('flagged',this)">Flagged</button>
     <button class="tab-btn" onclick="switchTab('purchases',this)">Purchases</button>
+    <button class="tab-btn" onclick="switchTab('ads',this)">Ad Revenue</button>
     <button class="tab-btn" onclick="switchTab('config',this)">Game Config</button>
   </div>
 
@@ -679,6 +691,30 @@ select.filter-select {
         </div>
       </div>
     </div>
+  </div>
+
+  <!-- AD REVENUE -->
+  <div class="tab-content" id="tab-ads">
+    <div class="panel" style="margin-bottom:16px">
+      <div class="panel-header">
+        <span class="panel-title">Rewarded ads · days in UTC</span>
+        <div class="panel-controls" style="flex-wrap:wrap">
+          <select class="filter-select" aria-label="Date range" id="ads-days" onchange="loadAds()">
+            <option value="7">Last 7 days</option>
+            <option value="30" selected>Last 30 days</option>
+            <option value="90">Last 90 days</option>
+          </select>
+          <select class="filter-select" aria-label="Platform" id="ads-platform" onchange="renderAds()">
+            <option value="">All platforms</option>
+            <option value="android">Android</option>
+            <option value="ios">iOS</option>
+          </select>
+          <button class="btn-sm" onclick="loadAds()">Refresh</button>
+        </div>
+      </div>
+      <div class="stat-sub" style="padding:12px 16px" id="ads-status" role="status"></div>
+    </div>
+    <div id="ads-report"></div>
   </div>
 
   <!-- GAME CONFIG -->
@@ -861,6 +897,7 @@ function doLogout() {
 
 async function refreshAll() {
   if (document.getElementById('tab-retention').classList.contains('active')) loadRetention();
+  if (document.getElementById('tab-ads').classList.contains('active')) loadAds();
   showLoading(10);
   try {
     const [profiles, quizResults, countries, purchases] = await Promise.all([
@@ -1513,6 +1550,138 @@ function switchTab(name, btn) {
   btn.classList.add('active');
   if (name === 'config' && !cfgLoaded) loadConfig();
   if (name === 'retention') loadRetention();
+  if (name === 'ads') loadAds();
+}
+
+// ── Ad Revenue ──────────────────────────────────────────────────────────────
+// Reads raw ad_events rather than the ad_funnel view: the view has no platform, and its daily player
+// counts can't be added up. Same formulas as the view, except that
+// money is in the currency most paid ads were reported in (the view counts USD only). If 90 days grows past ~50k rows, move this to an RPC.
+let adRows = [], adDays = [], adsRequest = 0, adCurrency = 'USD';
+const AD_PLACEMENTS = {
+  ticket_menu: 'Ticket · quiz menu', ticket_shop: 'Ticket · shop', map_menu: 'Maps · quiz menu', map_results: 'Maps · quiz results',
+  double_results: 'Double gold · quiz results', gauntlet_continue: 'Gauntlet · continue', gauntlet_shield: 'Gauntlet · shield'
+};
+
+async function loadAds() {
+  const request = ++adsRequest;
+  const status = document.getElementById('ads-status'), report = document.getElementById('ads-report');
+  status.textContent = 'Loading ad events…';
+  report.style.opacity = 0.5;
+  const now = new Date(), n = Number(document.getElementById('ads-days').value);
+  const days = Array.from({ length: n }, (_, i) =>
+    new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - n + 1 + i)).toISOString().slice(0, 10));
+  try {
+    const { data } = await queryAllRows('ad_events',
+      `select=id,user_id,placement,event,platform,revenue,currency,created_at&created_at=gte.${days[0]}T00:00:00Z&order=id`);
+    if (request !== adsRequest) return;
+    adRows = data; adDays = days;
+    renderAds();
+  } catch (error) {
+    if (request !== adsRequest) return;
+    report.replaceChildren();
+    status.textContent = 'Could not load ad events. ' + error.message;
+  }
+}
+
+function adSummary(rows) {
+  const count = event => rows.filter(r => r.event === event).length;
+  const paid = rows.filter(r => r.event === 'paid' && r.currency === adCurrency);
+  const s = { offered: count('offered'), started: count('started'), rewarded: count('rewarded'), closed: count('closed_early'), failed: count('failed'),
+    paid: paid.length, revenue: paid.reduce((sum, r) => sum + Number(r.revenue), 0) };
+  s.players = new Set(rows.filter(r => r.event === 'rewarded').map(r => r.user_id)).size;
+  s.ecpm = s.paid ? 1000 * s.revenue / s.paid : null;
+  return s;
+}
+
+const adMoney = (n, digits = n < 1 ? 4 : 2) => adCurrency + ' ' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: digits });
+const adPct = (n, all) => all ? (100 * n / all).toFixed(1) + '%' : '—';
+
+function renderAds() {
+  const platform = document.getElementById('ads-platform').value;
+  const rows = adRows.filter(r => !platform || r.platform === platform);
+  const status = document.getElementById('ads-status'), report = document.getElementById('ads-report');
+  report.style.opacity = '';
+  if (!rows.length) {
+    report.replaceChildren();
+    status.textContent = 'No ad events recorded for this selection.';
+    return;
+  }
+  const currencies = {};
+  adRows.forEach(r => { if (r.event === 'paid' && /^[A-Z]{3}$/.test(r.currency)) currencies[r.currency] = (currencies[r.currency] || 0) + 1; });
+  adCurrency = Object.keys(currencies).sort((a, b) => currencies[b] - currencies[a])[0] || 'USD';
+  const total = adSummary(rows), shown = total.rewarded + total.closed;
+  const otherCurrency = rows.filter(r => r.event === 'paid' && r.currency !== adCurrency).length;
+  status.textContent = 'Revenue is AdMob\'s estimate for each ad shown, not final earnings; AdMob has the payable amount.'
+    + (otherCurrency ? ` Not included, reported in another currency: ${otherCurrency}.` : '');
+
+  const groups = key => {
+    const map = new Map();
+    for (const r of rows) { const k = key(r); if (!map.has(k)) map.set(k, []); map.get(k).push(r); }
+    return new Map([...map].map(([k, group]) => [k, adSummary(group)]));
+  };
+  const byDay = groups(r => new Date(r.created_at).toISOString().slice(0, 10));
+  const byPlacement = [...groups(r => r.placement)].sort((a, b) => b[1].revenue - a[1].revenue || b[1].rewarded - a[1].rewarded || b[1].offered - a[1].offered);
+  const tile = (label, value, sub) => `<div class="stat-tile"><div class="stat-label">${label}</div>
+    <div class="stat-value">${value}</div><div class="stat-sub">${sub}</div></div>`;
+  const cells = s => `<td>${s.paid ? adMoney(s.revenue) : '—'}</td><td>${s.paid ? adMoney(s.ecpm, 2) : '—'}</td><td>${s.offered}</td><td>${s.started}</td>
+    <td>${s.rewarded}</td><td>${adPct(s.rewarded, s.offered)}</td><td>${s.closed}</td><td>${s.failed}</td>`;
+  const table = (title, first, body) => `<div class="panel" style="margin-bottom:16px"><div class="panel-header"><span class="panel-title">${title}</span></div>
+    <div class="table-wrap"><table><thead><tr><th>${first}</th><th>Revenue</th><th>eCPM</th><th>Offered</th><th>Started</th><th>Watched</th><th>Watch rate</th><th>Closed early</th><th>Failed</th></tr></thead>
+    <tbody>${body}</tbody></table></div></div>`;
+  const chart = (title, body) => `<div class="panel"><div class="panel-header"><span class="panel-title">${title}</span></div>${body}</div>`;
+  const daily = key => adDays.map(day => byDay.get(day)?.[key] || 0);
+
+  report.innerHTML = `<div class="stat-grid">
+      ${tile('Est. revenue', total.paid ? adMoney(total.revenue) : '—', total.paid ? `reported for ${total.paid} of ${shown} ads shown` : 'none reported yet')}
+      ${tile('eCPM', total.paid ? adMoney(total.ecpm, 2) : '—', 'revenue per 1,000 paid ads')}
+      ${tile('Ads watched', formatNum(total.rewarded), `by ${total.players} player${total.players === 1 ? '' : 's'}`)}
+      ${tile('Watch rate', adPct(total.rewarded, total.offered), `of ${formatNum(total.offered)} offers`)}
+      ${tile('Fill rate', adPct(total.started - total.failed, total.started), `${total.failed} of ${total.started} started ads failed`)}
+    </div>
+    <div class="ad-charts">
+      ${chart(`Est. revenue per day${total.paid ? ` (${adCurrency})` : ''}`, total.paid ? adChart(daily('revenue'), adMoney)
+        : '<div class="empty-state">No revenue reported in this period.<br>The app logs it from version 1.3.4, once impression-level ad revenue is on in AdMob.</div>')}
+      ${chart('Ads watched per day', adChart(daily('rewarded'), String, 2))}
+    </div>
+    ${table('By placement', 'Placement', byPlacement.map(([k, s]) => `<tr><td>${esc(Object.hasOwn(AD_PLACEMENTS, k) ? AD_PLACEMENTS[k] : k)}</td>${cells(s)}</tr>`).join(''))}
+    ${table('By day', 'UTC date', adDays.filter(d => byDay.has(d)).reverse().map(d => `<tr><td>${d}</td>${cells(byDay.get(d))}</tr>`).join(''))}`;
+  report.querySelectorAll('.ad-chart').forEach(wireAdChart);
+}
+
+function adChart(values, format, minTop = 0) {
+  const peak = Math.max(...values, minTop) || 1, unit = 10 ** Math.floor(Math.log10(peak));
+  const top = unit * [1, 2, 4, 6, 8, 10].find(step => step * unit >= peak * 0.999999);
+  return `<div class="ad-chart" tabindex="0" role="group" aria-label="Daily columns. Use the left and right arrow keys to read each day.">
+    <div class="ad-plot">${[0, 0.5, 1].map(f => `<div class="ad-tick" style="bottom:${f * 100}%"><span>${format(top * f).replace(adCurrency + ' ', '')}</span></div>`).join('')}
+      ${values.map((v, i) => `<div class="ad-col" data-tip="${format(v)} · ${adDays[i]}"><i style="height:${100 * v / top}%"></i></div>`).join('')}</div>
+    <div class="ad-days"><span>${adDays[0]}</span><span>${adDays[adDays.length - 1]}</span></div>
+    <div class="ad-tip" role="status" hidden></div></div>`;
+}
+
+function wireAdChart(chart) {
+  const cols = [...chart.querySelectorAll('.ad-col')], tip = chart.querySelector('.ad-tip');
+  let at = -1;
+  const show = i => {
+    cols[at]?.classList.remove('on');
+    at = i;
+    tip.hidden = i < 0;
+    if (i < 0) return;
+    cols[i].classList.add('on');
+    tip.textContent = cols[i].dataset.tip;
+    const box = chart.getBoundingClientRect(), col = cols[i].getBoundingClientRect(), half = tip.offsetWidth / 2 + 4;
+    tip.style.left = Math.min(box.width - half, Math.max(half, col.left - box.left + col.width / 2)) + 'px';
+  };
+  cols.forEach((col, i) => col.addEventListener('pointerenter', () => show(i)));
+  chart.addEventListener('pointerleave', () => show(-1));
+  chart.addEventListener('blur', () => show(-1));
+  chart.addEventListener('focus', () => { if (at < 0 && chart.matches(':focus-visible')) show(cols.length - 1); });
+  chart.addEventListener('keydown', e => {
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    show(Math.min(cols.length - 1, Math.max(0, (at < 0 ? cols.length : at) + step)));
+  });
 }
 
 // ── Game Config ─────────────────────────────────────────────────────────────

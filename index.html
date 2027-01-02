@@ -813,6 +813,7 @@ select.filter-select {
         <thead><tr>
           <th>Time</th>
           <th>Type</th>
+          <th>Difficulty</th>
           <th>Score</th>
           <th>XP</th>
           <th>Gold</th>
@@ -902,7 +903,7 @@ async function refreshAll() {
   try {
     const [profiles, quizResults, countries, purchases] = await Promise.all([
       queryAllRows('profiles', 'select=id,username,email,xp,gold_balance,tickets,quiz_count,is_conquerer,conqueror_plan,conqueror_expires_at,maps,created_at,avatar_emoji,avatar_flag&order=gold_balance.desc'),
-      query('quiz_results', 'select=id,user_id,quiz_type,score,total_questions,xp_earned,gold_earned,played_at&order=played_at.desc&limit=5000'),
+      query('quiz_results', 'select=id,user_id,quiz_type,difficulty,score,total_questions,xp_earned,gold_earned,played_at&order=played_at.desc&limit=5000'),
       query('owned_countries', 'select=id,user_id,country_code,purchased_at&order=purchased_at.desc&limit=10000'),
       query('user_unlocked_items', 'select=id,user_id,item_type,item_id,unlocked_at&order=unlocked_at.desc&limit=5000')
     ]);
@@ -1294,10 +1295,11 @@ async function showUserDetail(uid) {
   document.getElementById('modal-quizzes').innerHTML = quizzes.map(q => `<tr>
     <td>${new Date(q.played_at).toLocaleString()}</td>
     <td>${q.quiz_type}</td>
+    <td>${q.quiz_type !== 'remix' && q.difficulty ? esc(q.difficulty) : '-'}</td>
     <td>${q.score}/${q.total_questions || '?'}</td>
     <td>${q.xp_earned || '-'}</td>
     <td>${q.gold_earned || '-'}</td>
-  </tr>`).join('') || '<tr><td colspan="5" class="empty-state">No quizzes found</td></tr>';
+  </tr>`).join('') || '<tr><td colspan="6" class="empty-state">No quizzes found</td></tr>';
 
   document.getElementById('modal-overlay').classList.add('open');
 }
@@ -1418,7 +1420,7 @@ function adminResetQuizResults(btn) {
     try {
       await adminDelete('quiz_results', `user_id=eq.${uid}`);
       allQuizResults = allQuizResults.filter(q => q.user_id !== uid);
-      document.getElementById('modal-quizzes').innerHTML = '<tr><td colspan="5" class="empty-state">No quizzes found</td></tr>';
+      document.getElementById('modal-quizzes').innerHTML = '<tr><td colspan="6" class="empty-state">No quizzes found</td></tr>';
       showActionFeedback('Quiz history deleted', false);
     } catch (e) {
       showActionFeedback('Failed: ' + e.message, true);
